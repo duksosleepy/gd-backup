@@ -9,7 +9,7 @@ import yaml
 
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 from auth import get_drive_service, gmail_send_message
 from config import settings
@@ -51,17 +51,15 @@ class SourceFolderConfig(BaseModel):
     pattern: str = Field(default="*.zip", description="File pattern to match (e.g. *.zip)")
     name: Optional[str] = Field(default=None, description="Display name for this backup source")
 
-    @model_validator(mode="after")
-    def set_default_name(self) -> "SourceFolderConfig":
+    def model_post_init(self, __context: Any) -> None:
         if not self.name and self.path:
             clean_path = self.path.rstrip("\\/").replace("\\", "/")
             parts = [p for p in clean_path.split("/") if p]
             self.name = parts[-1] if parts else "source"
-        return self
 
 
 class JobConfig(BaseModel):
-    """Configuration for an automated backup job."""
+    """Configuration for an automated multi-destination backup job."""
 
     id: str = Field(description="Unique pipeline identifier (e.g. L60SANGTAM)")
     name: str = Field(description="Human-readable job name")
@@ -75,31 +73,11 @@ class JobConfig(BaseModel):
     )
     destinations: List[DestinationConfig] = Field(
         default_factory=list,
-        description="Multi-destination targets for this backup job (gdrive, s3, ssd, network)",
-    )
-    credentials_file: Optional[str] = Field(
-        default="credentials.json",
-        description="Path to Google Cloud OAuth client secret JSON credentials file",
-    )
-    token_file: Optional[str] = Field(
-        default="token.json",
-        description="Path to Google Drive OAuth user token file",
+        description="List of backup destinations (gdrive, s3, ssd, network)",
     )
     destination_email: Optional[str] = Field(
         default=None,
         description="Destination email address to notify when the job finishes",
-    )
-    parent_id: Optional[str] = Field(
-        default=None,
-        description="Optional Google Drive parent folder ID (e.g. from folder URL)",
-    )
-    gdrive_parent_folder_id: Optional[str] = Field(
-        default=None,
-        description="Optional Google Drive parent folder ID (alias for parent_id)",
-    )
-    target_folder: Optional[str] = Field(
-        default=None,
-        description="Optional legacy destination folder name on Google Drive",
     )
     month_folder_format: Optional[str] = Field(
         default="%m",
@@ -111,7 +89,7 @@ class JobConfig(BaseModel):
     )
     expected_daily_files: Optional[int] = Field(
         default=None,
-        description="Expected number of files in the day folder (defaults to number of sources, e.g. 2). If day folder already has this many files, upload flow is skipped.",
+        description="Expected number of files in the day folder (defaults to number of sources, minimum 2). If day folder already has this many files, upload flow is skipped.",
     )
     schedule_hours: Optional[int] = Field(
         default=24,
@@ -127,43 +105,9 @@ class JobConfig(BaseModel):
     )
     enabled: bool = Field(default=True, description="Whether this job is active")
 
-    def effective_destinations(self) -> List[DestinationConfig]:
-        """Return configured destinations, or synthesize the legacy Google Drive destination."""
-        if self.destinations:
-            return [d for d in self.destinations if d.enabled]
-        return [
-            GDriveDestinationConfig(
-                id="gdrive_default",
-                name=self.target_folder or "Google Drive",
-                credentials_file=self.credentials_file or "credentials.json",
-                token_file=self.token_file or "token.json",
-                parent_id=self.parent_id or self.gdrive_parent_folder_id,
-                gdrive_parent_folder_id=self.gdrive_parent_folder_id or self.parent_id,
-                target_folder=self.target_folder,
-            )
-        ]
-
-    @model_validator(mode="before")
-    @classmethod
-    def harmonize_parent_id(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            pid = data.get("parent_id")
-            if pid is None or (isinstance(pid, str) and not pid.strip()):
-                pid = data.get("gdrive_parent_folder_id")
-            if isinstance(pid, str):
-                pid = pid.strip() or None
-            data["parent_id"] = pid
-            data["gdrive_parent_folder_id"] = pid
-        return data
-
-    @model_validator(mode="after")
-    def sync_parent_id(self) -> "JobConfig":
-        pid = self.parent_id or self.gdrive_parent_folder_id
-        if isinstance(pid, str):
-            pid = pid.strip() or None
-        self.parent_id = pid
-        self.gdrive_parent_folder_id = pid
-        return self
+    def enabled_destinations(self) -> List[DestinationConfig]:
+        """Return enabled destinations configured for this job."""
+        return [d for d in self.destinations if d.enabled]
 
     @field_validator("sources", mode="before")
     def parse_sources(cls, v):
@@ -190,15 +134,15 @@ class JobsFileConfig(BaseModel):
 class JobRunParams(BaseModel):
     """Parameters exposed in the Web UI for manual trigger executions."""
 
-    gdrive_parent_folder_id: Optional[str] = Field(
+    parent_id: Optional[str] = Field(
         default=None,
         title="Folder parent id",
-        description="Optional override for parent Google Drive folder ID",
+        description="Optional override for Google Drive parent folder ID",
     )
     credentials_file: Optional[str] = Field(
         default=None,
         title="Credential file",
-        description="Optional override for client secrets JSON file",
+        description="Optional override for Google OAuth client secrets JSON file",
     )
     destination_email: Optional[str] = Field(
         default=None,
@@ -208,7 +152,7 @@ class JobRunParams(BaseModel):
     destinations_filter: Optional[str] = Field(
         default=None,
         title="Destinations filter",
-        description="Optional comma-separated destination IDs to run (leave blank for all)",
+        description="Optional comma-separated destination IDs or types to run (leave blank for all)",
     )
     force_upload: bool = Field(
         default=False,
@@ -216,48 +160,27 @@ class JobRunParams(BaseModel):
         description="Bypass folder file count/existence checks and force upload",
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def harmonize_input_parent_id(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            pid = data.get("parent_id")
-            if pid is not None and "gdrive_parent_folder_id" not in data:
-                data["gdrive_parent_folder_id"] = pid
-        return data
-
-    @property
-    def parent_id(self) -> Optional[str]:
-        return self.gdrive_parent_folder_id
-
 
 def make_job_run_params_class(job: JobConfig) -> type[JobRunParams]:
     """Create a JobRunParams subclass with job-specific defaults for the Web UI."""
     gdrive_dest = next(
-        (d for d in job.effective_destinations() if isinstance(d, GDriveDestinationConfig)),
+        (d for d in job.enabled_destinations() if isinstance(d, GDriveDestinationConfig)),
         None,
     )
-    default_parent = (
-        (gdrive_dest.parent_id or gdrive_dest.gdrive_parent_folder_id)
-        if gdrive_dest
-        else (job.parent_id or job.gdrive_parent_folder_id or None)
-    )
-    default_creds = (
-        (gdrive_dest.credentials_file or job.credentials_file or "credentials.json")
-        if gdrive_dest
-        else (job.credentials_file or "credentials.json")
-    )
+    default_parent = gdrive_dest.parent_id if gdrive_dest else None
+    default_creds = (gdrive_dest.credentials_file or "credentials.json") if gdrive_dest else None
     default_email = job.destination_email
 
     class ConfiguredJobRunParams(JobRunParams):
-        gdrive_parent_folder_id: Optional[str] = Field(
+        parent_id: Optional[str] = Field(
             default=default_parent,
             title="Folder parent id",
-            description="Optional override for parent Google Drive folder ID",
+            description="Optional override for Google Drive parent folder ID",
         )
         credentials_file: Optional[str] = Field(
             default=default_creds,
             title="Credential file",
-            description="Optional override for client secrets JSON file",
+            description="Optional override for Google OAuth client secrets JSON file",
         )
         destination_email: Optional[str] = Field(
             default=default_email,
@@ -273,10 +196,6 @@ def find_latest_matching_file(directory: Path, pattern: str = "*.zip") -> Path:
     """Find the latest modified file in a directory matching the specified pattern.
 
     Performs case-insensitive matching (e.g. matches both .zip and .ZIP).
-
-    Raises:
-        FileNotFoundError: If directory does not exist or contains no matching files.
-        NotADirectoryError: If directory path is not a directory.
     """
     if not directory.exists():
         raise FileNotFoundError(f"Source directory does not exist: {directory}")
@@ -295,258 +214,6 @@ def find_latest_matching_file(directory: Path, pattern: str = "*.zip") -> Path:
         )
 
     return max(matching_files, key=lambda f: f.stat().st_mtime)
-
-
-def make_source_backup_task(job: JobConfig, source: SourceFolderConfig) -> Task:
-    """Create an orchestrator task that uploads the latest file from a single source folder."""
-    task_name = source.name or Path(source.path).name or "Source Backup"
-    task_slug = "".join(c if c.isalnum() else "_" for c in task_name.lower()).strip("_")
-    task_id = f"{job.id.lower()}_{task_slug}"
-
-    def run_backup_source(params: Optional[JobRunParams] = None) -> dict:
-        try:
-            log = get_logger()
-        except Exception:
-            log = logger
-        log.info("=" * 60)
-        log.info("[%s] Processing source: %s", job.name, task_name)
-        log.info("Source directory: %s", source.path)
-        log.info("Pattern filter: %s", source.pattern)
-
-        source_dir = Path(source.path)
-        latest_file = find_latest_matching_file(source_dir, source.pattern)
-
-        file_size_bytes = latest_file.stat().st_size
-        file_size_mb = file_size_bytes / (1024 * 1024)
-        mtime_str = datetime.fromtimestamp(latest_file.stat().st_mtime).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
-
-        log.info(
-            "Found latest backup: '%s' (Size: %.2f MB, Modified: %s)",
-            latest_file.name,
-            file_size_mb,
-            mtime_str,
-        )
-
-        # Reload latest config from disk if available to pick up live updates
-        current_job = job
-        try:
-            latest_jobs = load_all_jobs()
-            matching = next((j for j in latest_jobs if j.id == job.id), None)
-            if matching:
-                current_job = matching
-        except Exception as e:
-            log.warning("Could not reload latest job config from disk: %s", e)
-
-        user_parent_id = None
-        if params and params.gdrive_parent_folder_id and params.gdrive_parent_folder_id.strip():
-            user_parent_id = params.gdrive_parent_folder_id.strip()
-
-        job_parent_id = None
-        if current_job.parent_id and current_job.parent_id.strip():
-            job_parent_id = current_job.parent_id.strip()
-        elif current_job.gdrive_parent_folder_id and current_job.gdrive_parent_folder_id.strip():
-            job_parent_id = current_job.gdrive_parent_folder_id.strip()
-
-        settings_parent_id = None
-        if settings.gdrive_folder_id and settings.gdrive_folder_id.strip():
-            settings_parent_id = settings.gdrive_folder_id.strip()
-
-        effective_parent_id = user_parent_id or job_parent_id or settings_parent_id
-
-        # If user explicitly supplied a parent folder ID and it differs from job config, persist it
-        if user_parent_id and user_parent_id != job_parent_id:
-            try:
-                saved_path = update_job_parent_id_in_file(job.id, user_parent_id)
-                if saved_path:
-                    log.info(
-                        "[%s] Persisted new parent_id '%s' to configuration file (%s)",
-                        current_job.name,
-                        user_parent_id,
-                        saved_path,
-                    )
-                    current_job.parent_id = user_parent_id
-                    current_job.gdrive_parent_folder_id = user_parent_id
-            except Exception as e:
-                log.warning("Failed to persist parent_id to configuration file: %s", e)
-
-        effective_creds_file = (
-            params.credentials_file
-            if params and params.credentials_file
-            else (current_job.credentials_file or str(settings.credentials_file))
-        )
-        effective_token_file = current_job.token_file or str(settings.token_file)
-
-        # Connect to Google Drive API
-        log.info("Connecting to Google Drive API using credentials '%s'...", effective_creds_file)
-        service = get_drive_service(
-            settings,
-            credentials_file=effective_creds_file,
-            token_file=effective_token_file,
-        )
-        engine = DriveSyncEngine(service=service, log=log)
-
-        # If a Drive folder ID was given (UI / job / settings), that folder is
-        # the destination parent. Otherwise fall back to named target folder if set.
-        if effective_parent_id:
-            backup_folder_id = effective_parent_id
-            log.info("Using given Google Drive parent folder ID: %s", backup_folder_id)
-        elif current_job.target_folder:
-            backup_folder_id = engine.get_or_create_subfolder(
-                folder_name=current_job.target_folder,
-                parent_id=None,
-            )
-            log.info(
-                "Destination Google Drive parent folder '%s' ID: %s",
-                current_job.target_folder,
-                backup_folder_id,
-            )
-        else:
-            backup_folder_id = None
-            log.info("No parent folder ID specified; storing directly in Google Drive root.")
-
-        # Put the file in a folder named after the current month (UTC+7),
-        # reusing it if it already exists.
-        month_name = None
-        if current_job.month_folder_format:
-            month_name = current_month_folder_name(current_job.month_folder_format)
-            backup_folder_id = engine.get_or_create_subfolder(
-                folder_name=month_name,
-                parent_id=backup_folder_id,
-            )
-            log.info("Month folder '%s' ID: %s", month_name, backup_folder_id)
-
-        # Put the file in a nested folder named after the day of current date (UTC+7),
-        # reusing it if it already exists -> parent folder -> month -> day (e.g. abc/11/20)
-        day_name = None
-        if current_job.day_folder_format:
-            day_name = current_day_folder_name(current_job.day_folder_format)
-            backup_folder_id = engine.get_or_create_subfolder(
-                folder_name=day_name,
-                parent_id=backup_folder_id,
-            )
-            log.info("Day folder '%s' ID: %s", day_name, backup_folder_id)
-
-        # Check existing files in the destination month/day folder
-        remote_files = engine.list_remote_files(backup_folder_id)
-
-        # Count non-folder files already in this folder
-        remote_file_items = [
-            f
-            for f in remote_files.values()
-            if f.get("mimeType") != "application/vnd.google-apps.folder"
-        ]
-        remote_file_count = len(remote_file_items)
-
-        # Target threshold: expected_daily_files or number of sources (minimum 2)
-        expected_count = (
-            current_job.expected_daily_files
-            if current_job.expected_daily_files is not None
-            else (len(current_job.sources) if current_job.sources else 2)
-        )
-        if expected_count < 2 and (not current_job.sources or len(current_job.sources) >= 2):
-            expected_count = 2
-
-        folder_label = (
-            f"{month_name}/{day_name}"
-            if month_name and day_name
-            else (day_name or month_name or "destination folder")
-        )
-
-        force_upload = getattr(params, "force_upload", False) if params else False
-
-        if not force_upload:
-            # Check 1: If 2 (or expected_count) files are already in this month/day folder, skip send file flow
-            if remote_file_count >= expected_count:
-                log.info(
-                    "[%s] Google Drive folder '%s' already contains %d files (expected %d). "
-                    "Skipping send file to Google Drive flow for '%s'.",
-                    current_job.name,
-                    folder_label,
-                    remote_file_count,
-                    expected_count,
-                    latest_file.name,
-                )
-                return {
-                    "source": task_name,
-                    "file": latest_file.name,
-                    "size_mb": round(file_size_mb, 2),
-                    "size_bytes": file_size_bytes,
-                    "modified_time": mtime_str,
-                    "google_drive_folder": current_job.target_folder,
-                    "google_drive_folder_id": backup_folder_id,
-                    "month_folder": month_name,
-                    "day_folder": day_name,
-                    "status": "skipped",
-                    "reason": f"Folder already contains {remote_file_count} files (threshold: {expected_count})",
-                }
-
-            # Check 2: If this specific file is already present in this month/day folder, skip send file flow
-            existing_file = remote_files.get(latest_file.name)
-            if (
-                existing_file
-                and existing_file.get("mimeType") != "application/vnd.google-apps.folder"
-            ):
-                log.info(
-                    "[%s] File '%s' already exists in Google Drive folder '%s'. "
-                    "Skipping send file to Google Drive flow.",
-                    current_job.name,
-                    latest_file.name,
-                    folder_label,
-                )
-                return {
-                    "source": task_name,
-                    "file": latest_file.name,
-                    "size_mb": round(file_size_mb, 2),
-                    "size_bytes": file_size_bytes,
-                    "modified_time": mtime_str,
-                    "google_drive_folder": current_job.target_folder,
-                    "google_drive_folder_id": backup_folder_id,
-                    "month_folder": month_name,
-                    "day_folder": day_name,
-                    "status": "skipped",
-                    "reason": f"File '{latest_file.name}' already exists in destination folder",
-                }
-
-        # Sync the file to Drive
-        summary = SyncSummary(
-            source_path=str(latest_file),
-            target_folder_id=backup_folder_id,
-        )
-        engine.sync_file(
-            local_file=latest_file,
-            parent_folder_id=backup_folder_id,
-            remote_files=remote_files,
-            summary=summary,
-        )
-
-        status_str = (
-            "uploaded"
-            if summary.files_uploaded
-            else ("updated" if summary.files_updated else "skipped")
-        )
-        log.info("[%s] Finished backup for '%s': %s", current_job.name, task_name, status_str)
-
-        return {
-            "source": task_name,
-            "file": latest_file.name,
-            "size_mb": round(file_size_mb, 2),
-            "size_bytes": file_size_bytes,
-            "modified_time": mtime_str,
-            "google_drive_folder": current_job.target_folder,
-            "google_drive_folder_id": backup_folder_id,
-            "month_folder": month_name,
-            "day_folder": day_name,
-            "status": status_str,
-        }
-
-    return Task(
-        id=task_id,
-        name=f"Backup {task_name}",
-        description=f"Uploads latest {source.pattern} from {source.path} to Google Drive",
-        run=run_backup_source,
-    )
 
 
 def format_file_size(size_bytes: int | float) -> str:
@@ -583,15 +250,7 @@ def build_backup_email_content(
     completion_time: Optional[datetime] = None,
     destination_results: Optional[List[dict]] = None,
 ) -> str:
-    """Build the Vietnamese email body for completed backup jobs.
-
-    Format:
-    Backup của ngày ... đã hoàn thành vào lúc ...
-    Với ... file:
-    A: ...GB
-    B: ...MB
-    ...
-    """
+    """Build the Vietnamese email body for completed backup jobs."""
     now = completion_time or datetime.now(UTC_PLUS_7)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc).astimezone(UTC_PLUS_7)
@@ -708,20 +367,31 @@ def _run_gdrive_destination(
     log: logging.Logger,
 ) -> dict:
     user_parent_id = (
-        params.gdrive_parent_folder_id.strip()
-        if params and params.gdrive_parent_folder_id and params.gdrive_parent_folder_id.strip()
+        params.parent_id.strip()
+        if params and params.parent_id and params.parent_id.strip()
         else None
     )
-    dest_parent_id = dest.parent_id or dest.gdrive_parent_folder_id or current_job.parent_id
-    settings_parent_id = settings.gdrive_folder_id.strip() if settings.gdrive_folder_id and settings.gdrive_folder_id.strip() else None
-    effective_parent_id = user_parent_id or dest_parent_id or settings_parent_id
+    settings_parent_id = (
+        settings.gdrive_folder_id.strip()
+        if settings.gdrive_folder_id and settings.gdrive_folder_id.strip()
+        else None
+    )
+    effective_parent_id = user_parent_id or dest.parent_id or settings_parent_id
+
+    if user_parent_id and user_parent_id != dest.parent_id:
+        try:
+            updated_dest = dest.model_copy(update={"parent_id": user_parent_id})
+            add_or_update_job_destination_in_file(current_job.id, updated_dest)
+            dest = updated_dest
+        except Exception as exc:
+            log.warning("Failed to persist parent_id to jobs.yml: %s", exc)
 
     effective_creds_file = (
         params.credentials_file
         if params and params.credentials_file
-        else (dest.credentials_file or current_job.credentials_file or str(settings.credentials_file))
+        else (dest.credentials_file or str(settings.credentials_file))
     )
-    effective_token_file = dest.token_file or current_job.token_file or str(settings.token_file)
+    effective_token_file = dest.token_file or str(settings.token_file)
 
     service = get_drive_service(
         settings,
@@ -730,14 +400,7 @@ def _run_gdrive_destination(
     )
     engine = DriveSyncEngine(service=service, log=log)
 
-    if effective_parent_id:
-        backup_folder_id: Optional[str] = effective_parent_id
-    elif dest.target_folder or current_job.target_folder:
-        target_name = dest.target_folder or current_job.target_folder or current_job.name
-        backup_folder_id = engine.get_or_create_subfolder(folder_name=target_name, parent_id=None)
-    else:
-        backup_folder_id = None
-
+    backup_folder_id: Optional[str] = effective_parent_id
     month_name = current_month_folder_name(current_job.month_folder_format) if current_job.month_folder_format else None
     if month_name:
         backup_folder_id = engine.get_or_create_subfolder(folder_name=month_name, parent_id=backup_folder_id)
@@ -760,7 +423,14 @@ def _run_gdrive_destination(
         ]
         if not force_upload:
             if len(remote_file_items) >= expected_count:
-                log.info("[%s][%s] Folder already has %d files (expected %d); skipping '%s'.", current_job.name, dest.name, len(remote_file_items), expected_count, local_file.name)
+                log.info(
+                    "[%s][%s] Folder already has %d files (expected %d); skipping '%s'.",
+                    current_job.name,
+                    dest.name,
+                    len(remote_file_items),
+                    expected_count,
+                    local_file.name,
+                )
                 statuses.append("skipped")
                 file_results.append({"file": local_file.name, "status": "skipped", "reason": "daily_count_reached"})
                 continue
@@ -970,7 +640,7 @@ def make_destination_backup_task(
             if matching:
                 current_job = matching
                 matched_dest = next(
-                    (d for d in current_job.effective_destinations() if d.id == dest.id),
+                    (d for d in current_job.enabled_destinations() if d.id == dest.id),
                     None,
                 )
                 if matched_dest:
@@ -978,7 +648,6 @@ def make_destination_backup_task(
         except Exception as exc:
             log.warning("Could not reload latest job config from disk: %s", exc)
 
-        # Optional per-run destination filter
         filter_raw = getattr(params, "destinations_filter", None) if params else None
         if filter_raw and filter_raw.strip():
             tokens = {t.strip().lower() for t in filter_raw.split(",") if t.strip()}
@@ -1026,8 +695,8 @@ def make_destination_backup_task(
 
 def make_email_notification_task(
     job: JobConfig,
-    source_tasks: List[Task],
-    discover_task: Optional[Task] = None,
+    dest_tasks: List[Task],
+    discover_task: Task,
 ) -> Task:
     """Create an orchestrator task that sends a completion notification email via Gmail API."""
     task_id = f"{job.id.lower()}_email_notification"
@@ -1045,7 +714,6 @@ def make_email_notification_task(
         log.info("=" * 60)
         log.info("[%s] Preparing backup completion email notification...", job.name)
 
-        # Reload latest config from disk if available to pick up live updates
         current_job = job
         try:
             latest_jobs = load_all_jobs()
@@ -1068,79 +736,42 @@ def make_email_notification_task(
         file_items: List[dict] = []
         destination_results: List[dict] = []
 
-        if discover_task is not None:
-            if context and hasattr(context, "get_output_data"):
-                try:
-                    discover_out = context.get_output_data(discover_task.id)
-                    if isinstance(discover_out, dict) and discover_out.get("files"):
-                        file_items = list(discover_out["files"])
-                except Exception as e:
-                    log.warning("Could not retrieve discover output for %s: %s", discover_task.id, e)
+        if context and hasattr(context, "get_output_data"):
+            try:
+                discover_out = context.get_output_data(discover_task.id)
+                if isinstance(discover_out, dict) and discover_out.get("files"):
+                    file_items = list(discover_out["files"])
+            except Exception as e:
+                log.warning("Could not retrieve discover output for %s: %s", discover_task.id, e)
 
-                for dest_task in source_tasks:
-                    try:
-                        dest_out = context.get_output_data(dest_task.id)
-                        if isinstance(dest_out, dict):
-                            destination_results.append(dest_out)
-                    except Exception as e:
-                        log.warning("Could not retrieve destination output for %s: %s", dest_task.id, e)
+            for dest_task in dest_tasks:
+                try:
+                    dest_out = context.get_output_data(dest_task.id)
+                    if isinstance(dest_out, dict):
+                        destination_results.append(dest_out)
+                except Exception as e:
+                    log.warning("Could not retrieve destination output for %s: %s", dest_task.id, e)
 
         if not file_items:
-            if discover_task is not None:
-                for src_cfg in current_job.sources:
-                    try:
-                        src_dir = Path(src_cfg.path)
-                        latest_f = find_latest_matching_file(src_dir, src_cfg.pattern)
-                        f_size = latest_f.stat().st_size
-                        file_items.append({
-                            "name": src_cfg.name,
-                            "file": latest_f.name,
-                            "size_mb": round(f_size / (1024 * 1024), 2),
-                            "size_bytes": f_size,
-                        })
-                    except Exception as e:
-                        log.warning("[%s] Could not locate latest file for %s: %s", current_job.name, src_cfg.name, e)
-                        file_items.append({
-                            "name": src_cfg.name,
-                            "file": src_cfg.name or "unknown",
-                            "size_mb": 0,
-                            "size_bytes": 0,
-                        })
-            else:
-                for src_task, src_cfg in zip(source_tasks, current_job.sources):
-                    task_output = None
-                    if context and hasattr(context, "get_output_data"):
-                        try:
-                            task_output = context.get_output_data(src_task.id)
-                        except Exception as e:
-                            log.warning("Could not retrieve task output for %s: %s", src_task.id, e)
-
-                    if isinstance(task_output, dict) and task_output.get("file"):
-                        file_items.append({
-                            "name": src_cfg.name,
-                            "file": task_output.get("file"),
-                            "size_mb": task_output.get("size_mb"),
-                            "size_bytes": task_output.get("size_bytes"),
-                        })
-                    else:
-                        try:
-                            src_dir = Path(src_cfg.path)
-                            latest_f = find_latest_matching_file(src_dir, src_cfg.pattern)
-                            f_size = latest_f.stat().st_size
-                            file_items.append({
-                                "name": src_cfg.name,
-                                "file": latest_f.name,
-                                "size_mb": round(f_size / (1024 * 1024), 2),
-                                "size_bytes": f_size,
-                            })
-                        except Exception as e:
-                            log.warning("[%s] Could not locate latest file for %s: %s", current_job.name, src_cfg.name, e)
-                            file_items.append({
-                                "name": src_cfg.name,
-                                "file": src_cfg.name or "unknown",
-                                "size_mb": 0,
-                                "size_bytes": 0,
-                            })
+            for src_cfg in current_job.sources:
+                try:
+                    src_dir = Path(src_cfg.path)
+                    latest_f = find_latest_matching_file(src_dir, src_cfg.pattern)
+                    f_size = latest_f.stat().st_size
+                    file_items.append({
+                        "name": src_cfg.name,
+                        "file": latest_f.name,
+                        "size_mb": round(f_size / (1024 * 1024), 2),
+                        "size_bytes": f_size,
+                    })
+                except Exception as e:
+                    log.warning("[%s] Could not locate latest file for %s: %s", current_job.name, src_cfg.name, e)
+                    file_items.append({
+                        "name": src_cfg.name,
+                        "file": src_cfg.name or "unknown",
+                        "size_mb": 0,
+                        "size_bytes": 0,
+                    })
 
         now = datetime.now(UTC_PLUS_7)
         email_content = build_backup_email_content(
@@ -1156,22 +787,16 @@ def make_email_notification_task(
         log.info("Body:\n%s", email_content)
 
         gdrive_dest = next(
-            (d for d in current_job.effective_destinations() if isinstance(d, GDriveDestinationConfig)),
+            (d for d in current_job.enabled_destinations() if isinstance(d, GDriveDestinationConfig)),
             None,
         )
         effective_creds_file = (
             params.credentials_file
             if params and params.credentials_file
-            else (
-                (gdrive_dest.credentials_file if gdrive_dest else None)
-                or current_job.credentials_file
-                or str(settings.credentials_file)
-            )
+            else ((gdrive_dest.credentials_file if gdrive_dest else None) or str(settings.credentials_file))
         )
         effective_token_file = (
-            (gdrive_dest.token_file if gdrive_dest else None)
-            or current_job.token_file
-            or str(settings.token_file)
+            (gdrive_dest.token_file if gdrive_dest else None) or str(settings.token_file)
         )
 
         send_result = gmail_send_message(
@@ -1209,52 +834,31 @@ def make_email_notification_task(
 
 
 def create_job_pipeline(job: JobConfig) -> Pipeline:
-    """Construct a runnable Pipeline for the specified JobConfig."""
+    """Construct a runnable multi-destination Pipeline for the specified JobConfig."""
     if not job.sources:
         raise ValueError(f"Job '{job.id}' has no source directories configured.")
 
-    if job.destinations:
-        enabled_destinations = [d for d in job.destinations if d.enabled]
-        if not enabled_destinations:
-            raise ValueError(f"Job '{job.id}' has no enabled destinations configured.")
+    enabled_destinations = job.enabled_destinations()
+    if not enabled_destinations:
+        raise ValueError(f"Job '{job.id}' has no enabled destinations configured.")
 
-        discover_task = make_discover_sources_task(job)
-        dest_tasks: List[Task] = [
-            make_destination_backup_task(job, dest, discover_task=discover_task, index=idx)
-            for idx, dest in enumerate(enabled_destinations)
-        ]
+    discover_task = make_discover_sources_task(job)
+    dest_tasks: List[Task] = [
+        make_destination_backup_task(job, dest, discover_task=discover_task, index=idx)
+        for idx, dest in enumerate(enabled_destinations)
+    ]
 
+    for dest_task in dest_tasks:
+        discover_task >> dest_task
+
+    tasks: List[Task] = [discover_task, *dest_tasks]
+
+    if job.destination_email:
+        email_task = make_email_notification_task(job, dest_tasks, discover_task=discover_task)
         for dest_task in dest_tasks:
-            discover_task >> dest_task
+            dest_task >> email_task
+        tasks.append(email_task)
 
-        tasks: List[Task] = [discover_task, *dest_tasks]
-
-        if job.destination_email:
-            email_task = make_email_notification_task(job, dest_tasks, discover_task=discover_task)
-            for dest_task in dest_tasks:
-                dest_task >> email_task
-            tasks.append(email_task)
-
-        fail_fast = False
-        default_desc = f"Automated multi-destination backup for {job.name} ({', '.join(d.type for d in enabled_destinations)})."
-    else:
-        # Legacy sequential single-destination (Google Drive) mode
-        source_tasks: List[Task] = [make_source_backup_task(job, src) for src in job.sources]
-        for i in range(len(source_tasks) - 1):
-            source_tasks[i] >> source_tasks[i + 1]
-
-        tasks = list(source_tasks)
-
-        if job.destination_email:
-            email_task = make_email_notification_task(job, source_tasks)
-            for src_task in source_tasks:
-                src_task >> email_task
-            tasks.append(email_task)
-
-        fail_fast = True
-        default_desc = f"Automated backup for {job.name} uploading to Google Drive."
-
-    # Configure schedule trigger
     triggers: List[Trigger] = []
     if job.cron:
         trigger_name = "Daily at 5:00 AM" if job.cron == "0 5 * * *" else f"Cron ({job.cron})"
@@ -1277,14 +881,15 @@ def create_job_pipeline(job: JobConfig) -> Pipeline:
             )
         )
 
+    dest_summary = ", ".join(d.type for d in enabled_destinations)
     return Pipeline(
         id=job.id,
         name=job.name,
-        description=job.description or default_desc,
+        description=job.description or f"Automated multi-destination backup for {job.name} ({dest_summary}).",
         tasks=tasks,
         params=make_job_run_params_class(job),
         triggers=triggers,
-        fail_fast=fail_fast,
+        fail_fast=False,
     )
 
 
@@ -1293,11 +898,8 @@ DEFAULT_JOBS_YAML = """# GD Backup Jobs Configuration
 jobs:
   - id: "L60SANGTAM"
     name: "L60SANGTAM"
-    description: "Backup latest .zip from L60SANGTAM_HRM and L60SANGTAM databases to Google Drive"
-    credentials_file: "credentials.json"
-    token_file: "token.json"
+    description: "Backup latest .zip from L60SANGTAM_HRM and L60SANGTAM databases"
     destination_email: "nguyenvankhan.itc@mail.com"
-    parent_id: ""
     cron: "0 5 * * *" # Daily at 5:00 AM
     enabled: true
     sources:
@@ -1307,6 +909,13 @@ jobs:
       - name: "L60SANGTAM"
         path: 'E:\\\\LINKQ\\\\Database\\\\BACKUP\\\\SQL2017EN\\\\L60SANGTAM'
         pattern: "*.zip"
+    destinations:
+      - type: "gdrive"
+        id: "gdrive_default"
+        name: "Google Drive"
+        credentials_file: "credentials.json"
+        token_file: "token.json"
+        parent_id: ""
 """
 
 
@@ -1321,74 +930,10 @@ def get_active_jobs_file(config_path: Optional[Path] = None) -> Path:
     return default_path
 
 
-def update_job_parent_id_in_file(
-    job_id: str, new_parent_id: str, config_path: Optional[Path] = None
-) -> Optional[Path]:
-    """Update or insert parent_id for a given job in jobs.yml file.
-
-    Preserves formatting and comments by performing targeted line updates.
-    """
-    target_file = get_active_jobs_file(config_path)
-    if not target_file or not target_file.exists():
-        return None
-
-    content = target_file.read_text(encoding="utf-8")
-    lines = content.splitlines(keepends=True)
-
-    job_start = -1
-    job_end = len(lines)
-    in_target_job = False
-
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("- id:") or stripped.startswith("id:"):
-            val = stripped.split(":", 1)[1].strip().strip("\"'")
-            if val == job_id:
-                in_target_job = True
-                job_start = i
-            elif in_target_job:
-                job_end = i
-                break
-
-    if not in_target_job:
-        return None
-
-    found_idx = -1
-    token_file_idx = -1
-    creds_file_idx = -1
-    for idx in range(job_start, job_end):
-        l_strip = lines[idx].strip()
-        if l_strip.startswith("parent_id:") or l_strip.startswith("gdrive_parent_folder_id:"):
-            found_idx = idx
-            break
-        if l_strip.startswith("token_file:"):
-            token_file_idx = idx
-        elif l_strip.startswith("credentials_file:"):
-            creds_file_idx = idx
-
-    indent = "    "
-    new_line = f'{indent}parent_id: "{new_parent_id}"\n'
-
-    if found_idx != -1:
-        lines[found_idx] = new_line
-    elif token_file_idx != -1:
-        lines.insert(token_file_idx + 1, new_line)
-    elif creds_file_idx != -1:
-        lines.insert(creds_file_idx + 1, new_line)
-    else:
-        lines.insert(job_start + 1, new_line)
-
-    target_file.write_text("".join(lines), encoding="utf-8")
-    return target_file
-
-
 def update_job_destination_email_in_file(
     job_id: str, new_email: str, config_path: Optional[Path] = None
 ) -> Optional[Path]:
-    """Update or insert destination_email for a given job in jobs.yml file.
-
-    Preserves formatting and comments by performing targeted line updates.
-    """
+    """Update or insert destination_email for a given job in jobs.yml file."""
     target_file = get_active_jobs_file(config_path)
     if not target_file or not target_file.exists():
         return None
@@ -1415,27 +960,14 @@ def update_job_destination_email_in_file(
         return None
 
     found_idx = -1
-    token_file_idx = -1
-    creds_file_idx = -1
     for idx in range(job_start, job_end):
-        l_strip = lines[idx].strip()
-        if l_strip.startswith("destination_email:"):
+        if lines[idx].strip().startswith("destination_email:"):
             found_idx = idx
             break
-        if l_strip.startswith("token_file:"):
-            token_file_idx = idx
-        elif l_strip.startswith("credentials_file:"):
-            creds_file_idx = idx
 
-    indent = "    "
-    new_line = f'{indent}destination_email: "{new_email}"\n'
-
+    new_line = f'    destination_email: "{new_email}"\n'
     if found_idx != -1:
         lines[found_idx] = new_line
-    elif token_file_idx != -1:
-        lines.insert(token_file_idx + 1, new_line)
-    elif creds_file_idx != -1:
-        lines.insert(creds_file_idx + 1, new_line)
     else:
         lines.insert(job_start + 1, new_line)
 
@@ -1453,7 +985,6 @@ def _expand_env_vars(value: Any) -> Any:
     if isinstance(value, list):
         return [_expand_env_vars(item) for item in value]
     if isinstance(value, str):
-        # If the entire string is a single unset ${VAR}, return None so optional fields fall back cleanly
         full_match = _ENV_PLACEHOLDER_RE.fullmatch(value.strip())
         if full_match:
             env_val = os.environ.get(full_match.group(1))
@@ -1480,7 +1011,6 @@ def load_all_jobs(
 
 def _serialize_destination_for_yaml(dest: DestinationConfig) -> Dict[str, Any]:
     data = dest.model_dump(exclude_none=True)
-    # Keep YAML concise by omitting default enabled=True unless False
     if data.get("enabled") is True:
         data.pop("enabled", None)
     return data
@@ -1503,22 +1033,8 @@ def add_or_update_job_destination_in_file(
         return None
 
     dest_list = target_job_dict.get("destinations")
-    if not isinstance(dest_list, list) or not dest_list:
-        # Preserve legacy Google Drive destination before appending new destinations
+    if not isinstance(dest_list, list):
         dest_list = []
-        if any(
-            target_job_dict.get(k) is not None
-            for k in ("parent_id", "gdrive_parent_folder_id", "credentials_file", "token_file", "target_folder")
-        ):
-            legacy_gdrive = GDriveDestinationConfig(
-                id="gdrive_default",
-                name=target_job_dict.get("target_folder") or "Google Drive",
-                credentials_file=target_job_dict.get("credentials_file") or "credentials.json",
-                token_file=target_job_dict.get("token_file") or "token.json",
-                parent_id=target_job_dict.get("parent_id") or target_job_dict.get("gdrive_parent_folder_id"),
-                target_folder=target_job_dict.get("target_folder"),
-            )
-            dest_list.append(_serialize_destination_for_yaml(legacy_gdrive))
 
     serialized = _serialize_destination_for_yaml(destination)
     updated = False

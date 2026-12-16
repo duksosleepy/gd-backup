@@ -69,6 +69,8 @@ def test_build_backup_email_content():
 
 
 def test_create_job_pipeline_with_destination_email():
+    from storage.destinations import GDriveDestinationConfig
+
     job = JobConfig(
         id="L60SANGTAM",
         name="L60SANGTAM",
@@ -77,20 +79,21 @@ def test_create_job_pipeline_with_destination_email():
             SourceFolderConfig(name="L60SANGTAM_HRM", path=r"E:\LINKQ\L60SANGTAM_HRM"),
             SourceFolderConfig(name="L60SANGTAM", path=r"E:\LINKQ\L60SANGTAM"),
         ],
+        destinations=[GDriveDestinationConfig(id="gd", parent_id="PID")],
     )
     pipeline = create_job_pipeline(job)
     assert len(pipeline.tasks) == 3
-    assert pipeline.tasks[0].id == "l60sangtam_l60sangtam_hrm"
-    assert pipeline.tasks[1].id == "l60sangtam_l60sangtam"
+    assert pipeline.tasks[0].id == "l60sangtam_discover_sources"
+    assert pipeline.tasks[1].id == "l60sangtam_dest_0_gd"
     assert pipeline.tasks[2].id == "l60sangtam_email_notification"
 
-    # Upstream checks: email task must be downstream of all source tasks
     upstream = pipeline.upstream_of("l60sangtam_email_notification")
-    assert "l60sangtam_l60sangtam_hrm" in upstream
-    assert "l60sangtam_l60sangtam" in upstream
+    assert "l60sangtam_dest_0_gd" in upstream
 
 
 def test_create_job_pipeline_without_destination_email():
+    from storage.destinations import GDriveDestinationConfig
+
     job = JobConfig(
         id="JOB_WITHOUT_NOTIFICATION",
         name="Job Without Notification",
@@ -99,6 +102,7 @@ def test_create_job_pipeline_without_destination_email():
             SourceFolderConfig(name="SRC1", path=r"E:\Test1"),
             SourceFolderConfig(name="SRC2", path=r"E:\Test2"),
         ],
+        destinations=[GDriveDestinationConfig(id="gd", parent_id="PID")],
     )
     pipeline = create_job_pipeline(job)
     assert len(pipeline.tasks) == 2
@@ -152,6 +156,8 @@ def test_gmail_send_message_httperror():
 
 
 def test_make_email_notification_task_with_context():
+    from storage.destinations import GDriveDestinationConfig
+
     job = JobConfig(
         id="L60SANGTAM",
         name="L60SANGTAM",
@@ -160,19 +166,23 @@ def test_make_email_notification_task_with_context():
             SourceFolderConfig(name="L60SANGTAM_HRM", path=r"E:\L60SANGTAM_HRM"),
             SourceFolderConfig(name="L60SANGTAM", path=r"E:\L60SANGTAM"),
         ],
+        destinations=[GDriveDestinationConfig(id="gd", parent_id="PID")],
     )
-    src_tasks = [
-        MagicMock(id="l60sangtam_l60sangtam_hrm"),
-        MagicMock(id="l60sangtam_l60sangtam"),
-    ]
+    discover_task = MagicMock(id="l60sangtam_discover_sources")
+    dest_tasks = [MagicMock(id="l60sangtam_dest_0_gd")]
 
     mock_context = MagicMock()
     mock_context.get_output_data.side_effect = [
-        {"file": "L60SANGTAM_HRM_20261123.zip", "size_bytes": int(1.25 * 1024**3)},
-        {"file": "L60SANGTAM_20261123.zip", "size_bytes": 500 * 1024 * 1024},
+        {
+            "files": [
+                {"file": "L60SANGTAM_HRM_20261123.zip", "size_bytes": int(1.25 * 1024**3)},
+                {"file": "L60SANGTAM_20261123.zip", "size_bytes": 500 * 1024 * 1024},
+            ]
+        },
+        {"destination_id": "gd", "destination": "Google Drive", "type": "gdrive", "status": "uploaded"},
     ]
 
-    email_task = make_email_notification_task(job, src_tasks)
+    email_task = make_email_notification_task(job, dest_tasks, discover_task=discover_task)
 
     with patch("jobs.gmail_send_message") as mock_send:
         mock_send.return_value = {"id": "sent_123"}
@@ -183,6 +193,7 @@ def test_make_email_notification_task_with_context():
         assert "L60SANGTAM_HRM_20261123.zip: 1.25GB" in res["content"]
         assert "L60SANGTAM_20261123.zip: 500MB" in res["content"]
         assert "Với 2 file:" in res["content"]
+        assert "- [gdrive] Google Drive: uploaded" in res["content"]
 
 
 def test_l60sangtam_in_jobs_yml():

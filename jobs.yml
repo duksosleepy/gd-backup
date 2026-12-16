@@ -5,11 +5,8 @@
 jobs:
   - id: "L60SANGTAM"
     name: "L60SANGTAM"
-    description: "Backup latest .zip from L60SANGTAM_HRM and L60SANGTAM databases to Google Drive"
-    credentials_file: "credentials.json"
-    token_file: "token.json"
+    description: "Backup latest .zip from L60SANGTAM_HRM and L60SANGTAM databases"
     destination_email: "nguyenvankhan.itc@mail.com"
-    parent_id: "" # Optional Google Drive parent folder ID (e.g. from folder URL)
     cron: "0 5 * * *" # Daily at 5:00 AM
     enabled: true
     sources:
@@ -19,3 +16,10 @@ jobs:
       - name: "L60SANGTAM"
         path: 'E:\LINKQ\Database\BACKUP\SQL2017EN\L60SANGTAM'
         pattern: "*.zip"
+    destinations:
+      - type: "gdrive"
+        id: "gdrive_default"
+        name: "Google Drive"
+        credentials_file: "credentials.json"
+        token_file: "token.json"
+        parent_id: ""

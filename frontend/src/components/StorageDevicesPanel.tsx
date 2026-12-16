@@ -456,7 +456,7 @@ const StorageDevicesPanel: React.FC = () => {
                           </Text>
                         </Flex>
 
-                        {dest.id && dest.id !== 'gdrive_default' && (
+                        {dest.id && (
                           <Button
                             size="xs"
                             variant="light"

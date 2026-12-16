@@ -222,17 +222,20 @@ def test_filesystem_engine_ssd_copy_and_unavailable_policy(tmp_path, monkeypatch
         dest_fail_task.run()
 
 
-def test_add_and_remove_job_destination_preserves_legacy_gdrive(tmp_path):
+def test_add_and_remove_job_destination(tmp_path):
     yml = tmp_path / "jobs.yml"
     yml.write_text(
         """jobs:
   - id: "L60SANGTAM"
     name: "L60SANGTAM"
-    credentials_file: "credentials.json"
-    token_file: "token.json"
-    parent_id: "DRIVE_ROOT_1"
     sources:
       - path: 'E:\\Test'
+    destinations:
+      - type: "gdrive"
+        id: "gdrive_default"
+        credentials_file: "credentials.json"
+        token_file: "token.json"
+        parent_id: "DRIVE_ROOT_1"
 """,
         encoding="utf-8",
     )

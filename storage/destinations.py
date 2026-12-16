@@ -40,32 +40,14 @@ class GDriveDestinationConfig(BaseModel):
     credentials_file: Optional[str] = "credentials.json"
     token_file: Optional[str] = "token.json"
     parent_id: Optional[str] = None
-    gdrive_parent_folder_id: Optional[str] = None
-    target_folder: Optional[str] = None
     enabled: bool = True
-
-    @model_validator(mode="before")
-    @classmethod
-    def harmonize_fields(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            pid = data.get("parent_id")
-            if pid is None or (isinstance(pid, str) and not pid.strip()):
-                pid = data.get("gdrive_parent_folder_id")
-            if isinstance(pid, str):
-                pid = pid.strip() or None
-            data["parent_id"] = pid
-            data["gdrive_parent_folder_id"] = pid
-        return data
 
     @model_validator(mode="after")
     def finalize_defaults(self) -> "GDriveDestinationConfig":
-        pid = self.parent_id or self.gdrive_parent_folder_id
-        if isinstance(pid, str):
-            pid = pid.strip() or None
-        self.parent_id = pid
-        self.gdrive_parent_folder_id = pid
+        if isinstance(self.parent_id, str):
+            self.parent_id = self.parent_id.strip() or None
         if not self.name:
-            self.name = self.target_folder or (f"Google Drive ({pid[:8]}...)" if pid else "Google Drive")
+            self.name = f"Google Drive ({self.parent_id[:8]}...)" if self.parent_id else "Google Drive"
         if not self.id:
             self.id = f"gdrive_{_slugify(self.name)}"
         return self

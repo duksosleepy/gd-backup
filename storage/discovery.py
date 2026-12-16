@@ -647,7 +647,7 @@ class StorageDiscoveryService:
             return s3_list, net_from_jobs
 
         for job in all_jobs:
-            for dest in job.effective_destinations():
+            for dest in job.destinations:
                 dest_type = getattr(dest, "type", None)
                 if dest_type == "s3":
                     s3_list.append(

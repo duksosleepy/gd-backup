@@ -94,7 +94,7 @@ async def test_s3_destination(body: S3TestRequest) -> Dict[str, Any]:
         job = next((j for j in jobs if j.id == body.job_id), None)
         if not job:
             raise HTTPException(404, f"Job '{body.job_id}' not found")
-        for dest in job.effective_destinations():
+        for dest in job.destinations:
             if isinstance(dest, S3DestinationConfig) and (
                 not body.destination_id or dest.id == body.destination_id
             ):
@@ -128,7 +128,7 @@ async def list_job_destinations() -> List[JobDestinationSummary]:
             id=job.id,
             name=job.name,
             enabled=job.enabled,
-            destinations=[_sanitize_destination(d) for d in job.effective_destinations()],
+            destinations=[_sanitize_destination(d) for d in job.destinations],
         )
         for job in jobs
     ]
@@ -154,7 +154,7 @@ async def attach_job_destination(job_id: str, destination: DestinationConfig) ->
         id=job.id,
         name=job.name,
         enabled=job.enabled,
-        destinations=[_sanitize_destination(d) for d in job.effective_destinations()],
+        destinations=[_sanitize_destination(d) for d in job.destinations],
     )
 
 
