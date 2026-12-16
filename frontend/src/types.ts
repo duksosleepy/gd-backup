@@ -108,3 +108,79 @@ export interface WhoamiResponse {
   user: any
   is_authentication_enabled: boolean
 }
+
+export interface DetectedSSDDevice {
+  id: string
+  drive_letter: string
+  root_path: string
+  volume_label: string
+  volume_serial: string
+  filesystem: string
+  bus_type: string
+  media_type: string
+  is_removable: boolean
+  is_system_drive: boolean
+  is_ssd: boolean
+  total_bytes: number
+  free_bytes: number
+  online: boolean
+}
+
+export interface DetectedNetworkShare {
+  id: string
+  unc_path: string
+  drive_letter?: string | null
+  server_name: string
+  share_name: string
+  source_kind: 'connected' | 'remembered' | 'mapped' | 'configured'
+  online: boolean
+  error?: string | null
+}
+
+export interface ConfiguredS3Destination {
+  id: string
+  job_id: string
+  job_name: string
+  destination_id: string
+  name: string
+  bucket: string
+  prefix: string
+  region?: string | null
+  endpoint_url?: string | null
+  storage_class?: string | null
+  enabled: boolean
+}
+
+export interface StorageInventoryResponse {
+  platform: string
+  is_windows: boolean
+  ssd_drives: DetectedSSDDevice[]
+  network_shares: DetectedNetworkShare[]
+  s3_destinations: ConfiguredS3Destination[]
+  updated_at: string
+}
+
+export interface JobDestinationItem {
+  type: 'gdrive' | 's3' | 'ssd' | 'network'
+  id?: string
+  name?: string
+  enabled?: boolean
+  bucket?: string
+  prefix?: string
+  region?: string
+  endpoint_url?: string
+  drive_letter?: string
+  volume_serial?: string
+  volume_label?: string
+  unc_path?: string
+  subfolder?: string
+  parent_id?: string
+  when_unavailable?: 'skip' | 'fail'
+}
+
+export interface JobDestinationSummary {
+  id: string
+  name: string
+  enabled: boolean
+  destinations: JobDestinationItem[]
+}

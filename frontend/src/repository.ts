@@ -8,7 +8,16 @@ import {
 } from '@tanstack/react-query'
 import ky, { HTTPError, isHTTPError, Options } from 'ky'
 
-import { LogEntry, Pipeline, PipelineRun, WhoamiResponse } from './types'
+import {
+  JobDestinationItem,
+  JobDestinationSummary,
+  LogEntry,
+  Pipeline,
+  PipelineRun,
+  StorageInventoryResponse,
+  DetectedNetworkShare,
+  WhoamiResponse,
+} from './types'
 import { JSONSchema7 } from 'json-schema'
 
 interface BaseError {
@@ -351,3 +360,69 @@ export const getLatestRelease = (): UseQueryOptions<{
       .json<{ tag_name: string; prerelease: boolean }>()
   },
 })
+
+/**
+ * Storage & Multi-Destination Discovery
+ */
+
+export const STORAGE_DEVICES_QUERY_KEY = ['storage-devices'] as const
+export const JOB_DESTINATIONS_QUERY_KEY = ['job-destinations'] as const
+
+export const listStorageDevices = (): UseQueryOptions<
+  StorageInventoryResponse,
+  HTTPError
+> => ({
+  queryKey: STORAGE_DEVICES_QUERY_KEY,
+  queryFn: async () => await get<StorageInventoryResponse>('storage/devices'),
+})
+
+export const listJobDestinations = (): UseQueryOptions<
+  JobDestinationSummary[],
+  HTTPError
+> => ({
+  queryKey: JOB_DESTINATIONS_QUERY_KEY,
+  queryFn: async () => await get<JobDestinationSummary[]>('storage/jobs'),
+  initialData: [],
+})
+
+export const refreshStorageDevices = async () =>
+  await post<StorageInventoryResponse>('storage/refresh')
+
+export const testNetworkShare = async (payload: {
+  unc_path: string
+  username?: string
+  password?: string
+}) =>
+  await post<DetectedNetworkShare>('storage/network/test', {
+    json: payload,
+  })
+
+export const testS3Destination = async (payload: {
+  job_id?: string
+  destination_id?: string
+  bucket?: string
+}) =>
+  await post<{
+    ok: boolean
+    bucket?: string
+    message?: string
+    error?: string
+  }>('storage/s3/test', {
+    json: payload,
+  })
+
+export const attachJobDestination = async (
+  jobId: string,
+  destination: JobDestinationItem,
+) =>
+  await post<JobDestinationSummary>(`storage/jobs/${jobId}/destinations`, {
+    json: destination,
+  })
+
+export const deleteJobDestination = async (
+  jobId: string,
+  destinationId: string,
+) =>
+  await client
+    .delete(`storage/jobs/${jobId}/destinations/${destinationId}`)
+    .json<{ ok: boolean }>()

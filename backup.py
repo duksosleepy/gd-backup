@@ -10,6 +10,7 @@ import uvicorn
 from config import settings
 from core import get_app, register_pipeline
 from jobs import create_job_pipeline, load_all_jobs
+from storage.discovery import storage_watcher
 
 
 # Register all custom jobs defined in jobs.yml (e.g. L60SANGTAM)
@@ -38,6 +39,9 @@ async def log_and_verify_active_schedulers():
         print(f"  * Trigger [{job.id}] -> Next fire time: {next_run_str}")
     log.info("=" * 60)
 
+    # Start background Windows storage device watcher (emits Socket.IO updates on SSD/LAN changes)
+    storage_watcher.start()
+
     # Automatically trigger immediate run for any job that has run_on_startup set
     for job_cfg in configured_jobs:
         if job_cfg.run_on_startup:
@@ -45,6 +49,12 @@ async def log_and_verify_active_schedulers():
             if target_pipeline:
                 log.info("[%s] Triggering immediate run on server startup...", job_cfg.id)
                 await run_pipeline_now(target_pipeline, reason="startup")
+
+
+@app.on_event("shutdown")
+async def stop_background_watchers():
+    """Gracefully stop background storage device watcher on shutdown."""
+    await storage_watcher.stop()
 
 
 def main():

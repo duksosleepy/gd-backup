@@ -1,22 +1,33 @@
 import { useQuery } from '@tanstack/react-query'
-import { Text, Title, Card, List, Bold, ListItem, Icon } from '@tremor/react'
+import { Badge, Text, Title, Card, List, Bold, ListItem, Icon } from '@tremor/react'
 import { formatDistanceToNow } from 'date-fns'
 import { Link } from 'react-router'
 import React from 'react'
 
-import { listPipelines } from '@/repository'
+import { listJobDestinations, listPipelines } from '@/repository'
 import ManualRunDialog from './ManualRunDialog'
 import { PipelineRunnableBadge } from './PipelineIssues'
 import { ArrowTopRightOnSquareIcon } from '@heroicons/react/24/outline'
 
+const DEST_LABELS: Record<string, string> = {
+  gdrive: 'GDrive',
+  s3: 'S3',
+  ssd: 'SSD',
+  network: 'LAN',
+}
+
 const PipelinesList: React.FC = () => {
   const query = useQuery(listPipelines())
+  const jobDestsQuery = useQuery(listJobDestinations())
 
   if (query.isPending) return <div>Loading...</div>
 
   if (query.isError) return <div>An error has occurred</div>
 
   const pipelines = query.data
+  const destinationsByJob = new Map(
+    (jobDestsQuery.data ?? []).map((j) => [j.id, j.destinations])
+  )
 
   return (
     <Card>
@@ -25,6 +36,7 @@ const PipelinesList: React.FC = () => {
       <List>
         {pipelines.map((pipeline) => {
           const nextFireTime = pipeline.getNextFireTime()
+          const jobDests = destinationsByJob.get(pipeline.id) ?? []
 
           return (
             <ListItem key={pipeline.id} className="gap-x-4">
@@ -34,6 +46,11 @@ const PipelinesList: React.FC = () => {
                     {pipeline.name}
                   </Link>
                   <PipelineRunnableBadge pipeline={pipeline} />
+                  {jobDests.map((d, idx) => (
+                    <Badge key={d.id || `${d.type}-${idx}`} size="xs" color="indigo">
+                      {DEST_LABELS[d.type] ?? d.type.toUpperCase()}
+                    </Badge>
+                  ))}
                 </Text>
                 {pipeline.description && (
                   <Text className="truncate text-tremor-content-subtle dark:text-dark-tremor-content-subtle">

@@ -45,19 +45,30 @@ class _Orchestrator:
     def __init__(self) -> None:
         self.scheduler = AsyncIOScheduler()
 
-    def register_pipeline(self, pipeline: Pipeline):
+    def register_pipeline(self, pipeline: Pipeline, replace: bool = False):
         already_registered = self._all_pipelines.get(pipeline.id)
         if already_registered is not None:
             # The same pipeline registering again is a no-op — it happens
             # whenever a `with Pipeline()` block (which registers itself on
             # exit) is also passed to `register_pipeline` explicitly.
-            if already_registered is not pipeline:
-                _logger.warning(
-                    "A different pipeline with id '%s' is already registered; "
-                    "keeping the first one. Pipeline ids must be unique.",
-                    pipeline.id,
-                )
-            return
+            if not replace:
+                if already_registered is not pipeline:
+                    _logger.warning(
+                        "A different pipeline with id '%s' is already registered; "
+                        "keeping the first one. Pipeline ids must be unique.",
+                        pipeline.id,
+                    )
+                return
+
+            # Remove previous triggers for this pipeline before re-registering
+            for old_trigger in already_registered.triggers:
+                old_job_id = get_job_id(pipeline.id, old_trigger.id)
+                self._all_triggers.pop(old_job_id, None)
+                if self.scheduler.get_job(old_job_id):
+                    try:
+                        self.scheduler.remove_job(old_job_id)
+                    except Exception as exc:
+                        _logger.debug("Could not remove old scheduled job %s: %s", old_job_id, exc)
 
         self._all_pipelines[pipeline.id] = pipeline
 

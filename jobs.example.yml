@@ -19,3 +19,30 @@ jobs:
       - name: "L60SANGTAM"
         path: 'E:\LINKQ\Database\BACKUP\SQL2017EN\L60SANGTAM'
         pattern: "*.zip"
+    # Optional multi-destination list (if omitted, uses top-level Google Drive fields above):
+    # destinations:
+    #   - type: "gdrive"
+    #     name: "Google Drive"
+    #     credentials_file: "credentials.json"
+    #     token_file: "token.json"
+    #     parent_id: ""
+    #   - type: "s3"
+    #     name: "AWS S3 Archive"
+    #     bucket: "my-backup-bucket"
+    #     prefix: "L60SANGTAM"
+    #     region: "ap-southeast-1"
+    #     endpoint_url: "" # Optional for MinIO / Cloudflare R2 / Wasabi
+    #     access_key_id: "${S3_ACCESS_KEY}"
+    #     secret_access_key: "${S3_SECRET_KEY}"
+    #     storage_class: "STANDARD_IA"
+    #   - type: "ssd"
+    #     name: "External SSD"
+    #     volume_serial: "A4B2-91C0"
+    #     drive_letter: "F:"
+    #     subfolder: "Backups/L60SANGTAM"
+    #     when_unavailable: "skip" # "skip" or "fail"
+    #   - type: "network"
+    #     name: "Office NAS"
+    #     unc_path: '\\192.168.1.50\Backups'
+    #     subfolder: "L60SANGTAM"
+    #     when_unavailable: "fail"

@@ -3,6 +3,7 @@ import { Col, Grid, Title } from '@tremor/react'
 import PageLayout from '@/components/PageLayout'
 import PipelinesList from '@/components/PipelinesList'
 import RunsList from '@/components/RunsList'
+import StorageDevicesPanel from '@/components/StorageDevicesPanel'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { listRuns } from '@/repository'
 
@@ -26,6 +27,8 @@ const HomePage: React.FC = () => {
           <RunsList query={runsQuery} />
         </Col>
       </Grid>
+
+      <StorageDevicesPanel />
     </PageLayout>
   )
 }

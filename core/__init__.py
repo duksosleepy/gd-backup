@@ -122,8 +122,8 @@ class _Engine:
         for notification in settings.notifications or []:
             self.add_notification_rule(notification)
 
-    def register_pipeline(self, pipeline: Pipeline):
-        orchestrator.register_pipeline(pipeline)
+    def register_pipeline(self, pipeline: Pipeline, replace: bool = False):
+        orchestrator.register_pipeline(pipeline, replace=replace)
 
     def add_notification_rule(self, notification: NotificationRule):
         notification_manager.register_rule(notification)
@@ -199,6 +199,7 @@ def register_pipeline(
     description: str | None = None,
     params: type[BaseModel] | None = None,
     triggers: list[Trigger] | None = None,
+    replace: bool = False,
 ) -> Pipeline:
     if isinstance(id, Pipeline):
         pipeline = id
@@ -212,6 +213,6 @@ def register_pipeline(
             triggers=triggers or [],
         )
 
-    _engine.register_pipeline(pipeline)
+    _engine.register_pipeline(pipeline, replace=replace)
 
     return pipeline
